@@ -257,6 +257,14 @@ code.ro { display: block; font-size: 13px; padding: 8px 10px; border-radius: 8px
 #binTbl tr.sel { background: var(--accent-soft); }
 #binTbl td { vertical-align: middle; }
 #confirmDlg { width: min(460px, calc(100vw - 24px)); }
+/* ---------- 2.1: Daueraufnahme, Export/Import ---------- */
+#expDlg { width: min(500px, calc(100vw - 24px)); }
+label.check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; cursor: pointer; }
+label.check input { flex: none; margin-top: 3px; accent-color: var(--accent); }
+.badge.accent { border-color: transparent; background: var(--accent-soft); color: var(--accent-text); }
+#impTbl { min-width: 760px; }
+#impTbl tr.off td { color: var(--muted); }
+#impTbl td { vertical-align: top; }
 </style>
 </head>
 <body>
@@ -296,7 +304,11 @@ code.ro { display: block; font-size: 13px; padding: 8px 10px; border-radius: 8px
     <section class="stats" id="stats" aria-label="Statistik"></section>
 
     <section class="card" aria-labelledby="h-jobs">
-      <div class="card-head"><h2 id="h-jobs">Aufträge</h2><span class="hint">geplant und laufend · nach Startzeit</span></div>
+      <div class="card-head"><h2 id="h-jobs">Aufträge</h2><span class="hint">geplant und laufend · nach Startzeit</span>
+        <div class="right" style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn small" id="jobsExportBtn"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Exportieren …</span></button>
+          <button class="btn small" id="jobsImportBtn"><svg class="i" viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg><span>Importieren …</span></button>
+        </div></div>
       <div class="table-wrap"><table id="jobsTbl"></table></div>
     </section>
 
@@ -453,16 +465,47 @@ code.ro { display: block; font-size: 13px; padding: 8px 10px; border-radius: 8px
       <label class="f" id="urlField">Stream-URL<input type="url" name="url" placeholder="https://…"></label>
       <div class="form-grid">
         <label class="f">Start<input type="datetime-local" name="start" required></label>
-        <label class="f">Dauer (min)<input type="number" name="duration_min" min="1" max="1440" step="1" required value="60"></label>
+        <label class="f">Dauer (min)<input type="number" name="duration_min" min="1" max="44640" step="1" required value="60"></label>
+        <label class="f">Ende<input type="datetime-local" name="end"></label>
+        <label class="f">Datei teilen<select name="split_min"><option value="0">nicht teilen</option><option value="15">alle 15 min</option><option value="30">alle 30 min</option><option value="60">jede Stunde</option><option value="120">alle 2 Stunden</option><option value="180">alle 3 Stunden</option><option value="240">alle 4 Stunden</option><option value="360">alle 6 Stunden</option><option value="720">alle 12 Stunden</option><option value="1440">jeden Tag</option></select></label>
         <label class="f">Vorlauf (min)<input type="number" name="pre_min" min="0" max="60" step="1"></label>
         <label class="f">Nachlauf (min)<input type="number" name="post_min" min="0" max="120" step="1"></label>
         <label class="f">Wiederholung<select name="repeat"><option value="once">einmalig</option><option value="daily">täglich</option><option value="weekdays">werktags (Mo–Fr)</option><option value="weekly">wöchentlich</option></select></label>
       </div>
+      <p class="hint" id="splitHint" hidden>Daueraufnahme: Der Recorder bleibt durchgehend verbunden und beginnt zu jeder Grenze (ab Start) eine neue Datei – nahtlos, an einem Audio-Frame. Jede Datei bekommt eigene Tags, Titelliste und Kapitel, der Titel Datum und Uhrzeit angehängt. Vor- und Nachlauf gehören zur ersten bzw. letzten Datei. Bis zu 31 Tage.</p>
       <p class="form-err" id="jobErr" hidden></p>
     </div>
     <div class="dlg-foot"><span class="grow" id="jobSummary"></span>
       <button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="submit">Speichern</button></div>
   </form>
+</dialog>
+
+<dialog id="expDlg" class="small" aria-labelledby="expDlgTitle">
+  <div class="dlg-head"><h2 id="expDlgTitle">Aufträge exportieren</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Schließen"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="dlg-body" style="display:flex;flex-direction:column;gap:12px">
+    <p id="expCount" style="margin:0"></p>
+    <label class="check"><input type="radio" name="expFmt" value="csv" checked> <span><b>CSV für Excel</b> – zum Bearbeiten und Vervielfältigen in Excel oder Numbers, danach wieder importieren</span></label>
+    <label class="check"><input type="radio" name="expFmt" value="json"> <span><b>JSON</b> – genaue Sicherung, z. B. vor größeren Änderungen</span></label>
+    <p class="hint" style="margin:0">Laufende Sofortaufnahmen werden nicht exportiert. Spalten: Titel, Moderation, Sender, URL, Start, Dauer, Vorlauf, Nachlauf, Wiederholung, Teilen.</p>
+  </div>
+  <div class="dlg-foot"><span class="grow"></span><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="expGo">Herunterladen</button></div>
+</dialog>
+
+<dialog id="impDlg" class="wide" aria-labelledby="impDlgTitle">
+  <div class="dlg-head"><h2 id="impDlgTitle">Aufträge importieren</h2>
+    <button class="icon-btn" type="button" data-close aria-label="Schließen"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="dlg-body" style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center">
+      <label class="btn"><input type="file" id="impFile" accept=".csv,.json,.txt,text/csv,application/json" hidden><svg class="i" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Datei wählen …</span></label>
+      <span class="hint" id="impName">CSV (z. B. aus Excel) oder JSON aus „Exportieren“</span>
+      <label class="check" style="margin-left:auto"><input type="checkbox" id="impReplace"> <span>Vorhandene Aufträge vorher löschen</span></label>
+    </div>
+    <div id="impInfo" class="hint"></div>
+    <div class="table-wrap" style="max-height:min(52vh,460px);overflow:auto"><table id="impTbl"></table></div>
+    <p class="hint" style="margin:0">Die erste Zeile enthält die Spaltennamen wie beim Export. Startzeit z. B. 23.12.2026 12:00. Fehlt die URL, wird sie über den Sendernamen gefunden. Doppelte Aufträge (gleicher Titel, Start und Stream) werden übersprungen. Laufende Aufnahmen bleiben unberührt.</p>
+  </div>
+  <div class="dlg-foot"><span class="grow" id="impSum"></span><button class="btn" type="button" data-close>Abbrechen</button><button class="btn primary" type="button" id="impGo" disabled>Importieren</button></div>
 </dialog>
 
 <dialog id="nowDlg" aria-labelledby="nowDlgTitle">
@@ -735,20 +778,22 @@ function renderJobs(jobs) {
   if (!jobs.length) { $("jobsTbl").innerHTML = head + `<tbody><tr><td colspan="7" class="empty">${t("Keine Aufträge. Lege einen mit „Neuer Auftrag“ an.")}</td></tr></tbody>`; return; }
   $("jobsTbl").innerHTML = head + "<tbody>" + jobs.map(j => {
     const r = j.running;
+    const part = r && r.part ? `<span class="sub">${t("Datei {no} von {total}", {no: r.part.no, total: r.part.total})} · ${fmtT(r.part.start)}–${fmtT(r.part.end)} · ${fmtBytes(r.part.bytes)}</span>` : "";
     const st = r ? `<div class="recst"><b><span class="dot rec"></span>${r.connected ? t("Nimmt auf") : t("Verbinde …")} · ${fmtDur(r.elapsed_s)} / ${fmtDur(r.total_s)}</b>
         <div class="bar"><div style="width:${(r.progress*100).toFixed(1)}%"></div></div>
         <span class="sub">${fmtBytes(r.bytes)} · ${nf.format(r.kbps)} kbit/s${r.reconnects ? " · " + t("{n}× neu verbunden", {n: r.reconnects}) : ""}</span>
-        ${r.error ? `<span class="sub msg-err">${esc(r.error)}</span>` : ""}</div>`
+        ${part}${r.error ? `<span class="sub msg-err">${esc(r.error)}</span>` : ""}</div>`
       : `<span class="sub" style="display:inline-flex;gap:6px;align-items:center;font-size:13px;color:var(--ink-2)">${I.clock}${t("Geplant")} · ${fmtIn(j.window_start)}</span>`;
     const pp = (j.pre_min || j.post_min) ? `<div class="sub">${fmtT(j.window_start)}–${fmtT(j.window_end)} ${t("mit Vor-/Nachlauf")}</div>` : "";
+    const longJob = j.duration_min > 24 * 60 || j.split_min ? `<div class="sub">${t("bis {when}", {when: fmtDT(j.start + j.duration_min * 60)})}</div>` : "";
     const actions = r
       ? `<button class="icon-btn danger" data-stop="${j.id}" aria-label="${t("Aufnahme abbrechen")}" title="${t("Aufnahme abbrechen")}">${I.stop}</button>`
       : `<button class="icon-btn" data-edit="${j.id}" aria-label="${t("Bearbeiten")}" title="${t("Bearbeiten")}">${I.edit}</button>
          <button class="icon-btn danger" data-del="${j.id}" aria-label="${t("Löschen")}" title="${t("Löschen")}">${I.x}</button>`;
-    return `<tr><td>${st}</td><td class="nw">${fmtDT(j.start)}${pp}</td><td class="num">${fmtMin(j.duration_min)}</td>
+    return `<tr><td>${st}</td><td class="nw">${fmtDT(j.start)}${pp}${longJob}</td><td class="num">${fmtMin(j.duration_min)}</td>
       <td><div class="t">${esc(j.title)}</div>${j.host ? `<div class="sub">${esc(j.host)}</div>` : ""}${r && r.title ? `<div class="sub">♪ ${esc(r.title)}</div>` : ""}</td>
       <td><div>${esc(j.sender || "–")}</div><div class="sub url" title="${esc(j.url)}">${esc(j.url)}</div></td>
-      <td><span class="badge">${esc(j.repeat_label)}</span></td>
+      <td><span class="badge">${esc(j.repeat_label)}</span>${j.split_min ? ` <span class="badge accent">${esc(splitLabel(j.split_min))}</span>` : ""}</td>
       <td class="num"><span class="row-actions">${actions}</span></td></tr>`;
   }).join("") + "</tbody>";
 }
@@ -845,29 +890,101 @@ async function openJob(job) {
   const start = job ? job.start : Math.ceil(Date.now()/1000/900) * 900 + 900;
   f.start.value = toLocalInput(start);
   f.duration_min.value = job ? Math.round(job.duration_min) : 60;
+  f.split_min.value = job && job.split_min ? String(Math.round(job.split_min)) : "0";
   f.pre_min.value = job ? job.pre_min : d.pre_roll_min; f.post_min.value = job ? job.post_min : d.post_roll_min;
   f.repeat.value = job ? job.repeat : "once";
-  syncUrl(f, $("urlField")); summary();
+  syncUrl(f, $("urlField")); syncEnd(); summary();
   $("jobDlg").showModal(); f.title.focus();
 }
 function syncUrl(f, field) { field.hidden = !!f.sender_id.value; f.url.required = !f.sender_id.value; }
+function splitLabel(m) { m = Math.round(m); return m === 60 ? t("jede Stunde") : m === 1440 ? t("jeden Tag") : m % 60 === 0 ? t("alle {n} Stunden", {n: m / 60}) : t("alle {n} min", {n: m}); }
+// Ende ↔ Dauer: wer zuletzt geändert wurde, bestimmt das andere Feld
+function syncEnd() { const f = $("jobForm"), tm = new Date(f.start.value); if (!isNaN(tm)) f.end.value = toLocalInput(+tm / 1000 + (+f.duration_min.value || 0) * 60); }
+function syncDuration() { const f = $("jobForm"), a = new Date(f.start.value), b = new Date(f.end.value); if (!isNaN(a) && !isNaN(b) && b > a) f.duration_min.value = Math.round((b - a) / 60000); }
 function summary() {
   const f = $("jobForm"); const tm = new Date(f.start.value); if (isNaN(tm)) { $("jobSummary").textContent = ""; return; }
-  const dur = +f.duration_min.value || 0, pre = +f.pre_min.value || 0, post = +f.post_min.value || 0;
+  const dur = +f.duration_min.value || 0, pre = +f.pre_min.value || 0, post = +f.post_min.value || 0, split = +f.split_min.value || 0;
   const a = new Date(tm - pre*60000), b = new Date(+tm + (dur + post)*60000);
-  $("jobSummary").textContent = t("Aufnahme {from}–{to} ({dur})", {from: `${pad(a.getHours())}:${pad(a.getMinutes())}`, to: `${pad(b.getHours())}:${pad(b.getMinutes())}`, dur: fmtMin(dur + pre + post)});
+  const hm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const multi = a.toDateString() !== b.toDateString();
+  let txt = t("Aufnahme {from}–{to} ({dur})", {from: multi ? fmtDT(a / 1000) : hm(a), to: multi ? fmtDT(b / 1000) : hm(b), dur: fmtMin(dur + pre + post)});
+  if (split) { const n = Math.max(1, Math.ceil((dur + post - split / 2) / split)); txt += " · " + t("{n} Dateien", {n: nf.format(n)}); }
+  $("jobSummary").textContent = txt;
+  $("splitHint").hidden = !split;
+  f.duration_min.max = split ? 44640 : 1440;
 }
-$("jobForm").addEventListener("input", e => { if (e.target.name === "sender_id") syncUrl($("jobForm"), $("urlField")); summary(); });
+$("jobForm").addEventListener("input", e => {
+  const n = e.target.name;
+  if (n === "sender_id") syncUrl($("jobForm"), $("urlField"));
+  if (n === "end") syncDuration(); else if (n === "start" || n === "duration_min") syncEnd();
+  summary();
+});
 $("jobForm").addEventListener("submit", async e => {
   e.preventDefault();
   const f = e.target, id = f.id.value;
   const body = { title: f.title.value, host: f.host.value, start: f.start.value, duration_min: f.duration_min.value,
-    pre_min: f.pre_min.value, post_min: f.post_min.value, repeat: f.repeat.value };
+    pre_min: f.pre_min.value, post_min: f.post_min.value, repeat: f.repeat.value, split_min: +f.split_min.value || 0 };
   if (f.sender_id.value) body.sender_id = +f.sender_id.value; else body.url = f.url.value;
   try { await api(id ? `jobs/${id}` : "jobs", { method: id ? "PUT" : "POST", body }); $("jobDlg").close(); toast(id ? t("Auftrag geändert") : t("Auftrag angelegt")); refresh(); }
   catch (err) { $("jobErr").textContent = err.message; $("jobErr").hidden = false; }
 });
 $("newJobBtn").addEventListener("click", () => openJob(null));
+
+// ---------- Aufträge exportieren / importieren ----------
+$("jobsExportBtn").addEventListener("click", () => {
+  const n = (S.state?.jobs || []).filter(j => j.source !== "now").length;
+  $("expCount").textContent = t("{n} Aufträge werden exportiert.", {n: nf.format(n)});
+  $("expDlg").showModal();
+});
+$("expGo").addEventListener("click", () => {
+  const fmt = document.querySelector('input[name="expFmt"]:checked').value;
+  const a = document.createElement("a"); a.href = `api/jobs/export?format=${fmt}`; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+  $("expDlg").close();
+});
+const IMP = { data: null };
+$("jobsImportBtn").addEventListener("click", () => {
+  IMP.data = null; $("impFile").value = ""; $("impName").textContent = t("CSV (z. B. aus Excel) oder JSON aus „Exportieren“");
+  $("impReplace").checked = false; $("impTbl").innerHTML = ""; $("impInfo").textContent = ""; $("impSum").textContent = ""; $("impGo").disabled = true;
+  $("impGo").textContent = t("Importieren");
+  $("impDlg").showModal();
+});
+$("impFile").addEventListener("change", () => {
+  const file = $("impFile").files[0]; if (!file) return;
+  if (file.size > 2e6) { toast(t("Datei ist zu groß (max. 2 MB)"), true); return; }
+  $("impName").textContent = file.name;
+  const r = new FileReader();
+  r.onload = () => { IMP.data = String(r.result).split(",")[1] || ""; impPreview(); };
+  r.readAsDataURL(file);
+});
+$("impReplace").addEventListener("change", () => { if (IMP.data) impPreview(); });
+const IMPST = () => ({ ok: [t("wird importiert"), "ok"], duplicate: [t("schon vorhanden"), "warn"], error: [t("Fehler"), "error"] });
+async function impPreview() {
+  $("impInfo").textContent = t("lädt …"); $("impGo").disabled = true;
+  try {
+    const r = await api("jobs/import", { method: "POST", body: { data: IMP.data, replace: $("impReplace").checked } });
+    $("impInfo").textContent = r.replace ? t("{n} vorhandene Aufträge werden vorher gelöscht (laufende Aufnahmen bleiben).", {n: nf.format(r.existing)}) : "";
+    const head = `<thead><tr><th class="num">${t("Zeile")}</th><th>${t("Status")}</th><th>${t("Start")}</th><th class="num">${t("Dauer")}</th><th>${t("Titel / Sendung")}</th><th>${t("Sender")}</th><th>${t("Wiederholung")}</th></tr></thead>`;
+    $("impTbl").innerHTML = head + "<tbody>" + r.rows.map(x => { const [lbl, cls] = IMPST()[x.status];
+      return `<tr class="${x.status === "ok" ? "" : "off"}"><td class="num">${x.line}</td><td><span class="pill ${cls === "warn" ? "aborted" : cls}">${lbl}</span>${x.error ? `<div class="sub msg-err">${esc(x.error)}</div>` : ""}</td>
+        <td class="nw">${x.start ? fmtDT(x.start) : "–"}</td><td class="num">${x.duration_min ? fmtMin(x.duration_min) : "–"}</td>
+        <td><div class="t">${esc(x.title || "–")}</div>${x.split_min ? `<div class="sub">${esc(splitLabel(x.split_min))}</div>` : ""}</td>
+        <td><div class="sub url">${esc(x.sender || "–")}</div></td><td>${x.repeat ? `<span class="badge">${esc(t(REPEAT_LABEL[x.repeat] || x.repeat))}</span>` : ""}</td></tr>`; }).join("") + "</tbody>";
+    $("impSum").textContent = t("{ok} von {total} importierbar", {ok: nf.format(r.ok), total: nf.format(r.total)}) + (r.duplicate ? " · " + t("{n} doppelt", {n: r.duplicate}) : "") + (r.error ? " · " + t("{n} mit Fehler", {n: r.error}) : "");
+    $("impGo").textContent = r.ok === 1 ? t("1 Auftrag importieren") : t("{n} Aufträge importieren", {n: nf.format(r.ok)});
+    $("impGo").disabled = !r.ok && !r.replace;
+  } catch (err) { $("impInfo").textContent = ""; $("impTbl").innerHTML = ""; $("impSum").textContent = ""; toast(err.message, true); }
+}
+$("impGo").addEventListener("click", async () => {
+  if ($("impReplace").checked && !await ask(t("Aufträge ersetzen"), t("Alle vorhandenen Aufträge werden gelöscht und durch die Datei ersetzt. Laufende Aufnahmen bleiben."), t("Ersetzen"), true)) return;
+  $("impGo").disabled = true; $("impGo").textContent = t("importiere …");
+  try {
+    const r = await api("jobs/import", { method: "POST", body: { data: IMP.data, replace: $("impReplace").checked, apply: true } });
+    $("impDlg").close();
+    toast(t("{n} Aufträge importiert", {n: nf.format(r.added)}) + (r.removed ? " · " + t("{n} gelöscht", {n: r.removed}) : ""));
+    refresh();
+  } catch (err) { toast(err.message, true); impPreview(); }
+});
+const REPEAT_LABEL = { once: "einmalig", daily: "täglich", weekdays: "werktags", weekly: "wöchentlich" };
 
 // ---------- Jetzt aufnehmen ----------
 $("nowBtn").addEventListener("click", async () => {

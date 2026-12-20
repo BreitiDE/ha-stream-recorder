@@ -30,6 +30,14 @@ Restart the app after changing the configuration.
 `http://<home-assistant-ip>:<port>/`. Only use it in your home network (no HTTPS); from
 outside, use the sidebar.
 
+## Long recordings and many jobs
+
+- **Split file** in the job dialog: one job can run up to 31 days and starts a new file
+  every 15 min to every day, seamlessly. Example: start 23 Dec 12:00, end 1 Jan 12:00,
+  “every hour” → 216 files with their own tags, track list and entry under *Done*.
+- **Export / Import** above the job list: CSV for Excel or JSON. The import shows a
+  preview of every row and skips duplicates.
+
 ## Home Assistant integration
 
 Entities (updated on every change, recreated within 10 minutes after a Home Assistant restart):

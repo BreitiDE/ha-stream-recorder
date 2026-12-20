@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.1.0 – 2026-12-20
+
+- **Neu: Daueraufnahme mit „Datei teilen“.** Ein Auftrag kann bis zu 31 Tage laufen und
+  schreibt dabei alle 15 min bis jeden Tag eine neue Datei, z. B. 216 Stundendateien vom
+  23.12. 12:00 bis 01.01. 12:00 mit einem einzigen Auftrag.
+  - Der Recorder bleibt durchgehend verbunden und wechselt an einem Audio-Frame in die
+    nächste Datei: nahtlos, ohne Lücke und ohne Doppelung.
+  - Grenzen ab Start der Sendung (bei Start 12:00 und „jede Stunde“ zur vollen Stunde),
+    Vorlauf in der ersten, Nachlauf in der letzten Datei.
+  - Jede Datei ist sofort fertig: eigene Tags, Titelliste und Kapitel (der laufende Song
+    steht bei 00:00:00), eigener Eintrag unter „Erledigt“, eigenes Ereignis in Home Assistant.
+  - Der Titel bekommt Datum und Uhrzeit angehängt, z. B. „Silvester-Marathon – 23.12.2026 14:00“.
+  - Auftragsliste zeigt „Datei 3 von 216 · 14:00–15:00“.
+  - Nach einem Neustart geht es sofort mit der nächsten Datei weiter.
+- **Neu:** Feld **Ende** im Auftrag. Dauer und Ende rechnen gegenseitig mit.
+- **Neu: Aufträge exportieren und importieren** (Knöpfe über der Auftragsliste).
+  - Export als CSV für Excel/Numbers oder als JSON-Sicherung.
+  - Import mit Vorschau je Zeile (wird importiert, schon vorhanden, Fehler mit Grund),
+    wahlweise vorhandene Aufträge vorher löschen. Doppelte werden übersprungen.
+  - Liest Excel-Dateien (Semikolon, Komma-Zahlen, Umlaute, Datum 23.12.2026 12:00),
+    deutsche und englische Spaltennamen, Sender auch nur über den Namen.
+- Sensor „Aufnahme läuft“ hat das neue Attribut `file` (aktuelle Datei).
+
 ## 2.0.3 – 2026-11-15
 
 - **Neu:** Die Verschiebung der Schnittpunkte geht jetzt in **Zehntelsekunden**, z. B. 0,5

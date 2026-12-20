@@ -253,15 +253,16 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
 <section id="auftrag">
 <h2 class="sec">6. Aufnahme planen</h2>
 <p>Klicke auf <span class="ui">Neuer Auftrag</span>.</p>
-<figure class="narrow"><img src="manual/de/auftrag.png" width="760" height="460" alt="Dialog Neuer Auftrag mit Feldern für Titel, Moderation, Sender, Start, Dauer, Vorlauf, Nachlauf und Wiederholung" loading="lazy">
-<figcaption>Der Dialog „Neuer Auftrag“. Das Datum erscheint im Format Deiner Browsersprache.</figcaption></figure>
+<figure class="narrow"><img src="manual/de/auftrag.png" width="760" height="626" alt="Dialog Auftrag mit Feldern für Titel, Moderation, Sender, Start, Dauer, Ende, Datei teilen, Vorlauf, Nachlauf und Wiederholung" loading="lazy">
+<figcaption>Eine Daueraufnahme über 9 Tage, jede Stunde eine eigene Datei. Das Datum erscheint im Format Deiner Browsersprache.</figcaption></figure>
 <div class="table-wrap"><table>
 <thead><tr><th>Feld</th><th>Bedeutung</th></tr></thead>
 <tbody>
 <tr><td>Titel / Sendung</td><td>Pflicht. Landet im Dateinamen und im ID3-Titel</td></tr>
 <tr><td>Moderation</td><td>optional. Wird als Interpret in die Datei geschrieben</td></tr>
 <tr><td>Sender</td><td>einer der gespeicherten Sender. Mit <span class="ui">Andere URL …</span> trägst Du eine Adresse nur für diesen Auftrag ein</td></tr>
-<tr><td>Start, Dauer</td><td>Beginn der Sendung und Länge in Minuten (1 bis 1440)</td></tr>
+<tr><td>Start, Dauer, Ende</td><td>Beginn der Sendung und Länge in Minuten (1 bis 1440, mit „Datei teilen“ bis 31 Tage). Statt der Dauer kannst Du auch das Ende eintragen, das andere Feld rechnet mit</td></tr>
+<tr><td>Datei teilen</td><td>„nicht teilen“ = eine Datei. Sonst beginnt der Recorder alle 15 min bis jeden Tag eine neue Datei (siehe unten)</td></tr>
 <tr><td>Vorlauf, Nachlauf</td><td>so viele Minuten vor dem Start beginnt bzw. nach dem Ende endet die Aufnahme (0–60 bzw. 0–120)</td></tr>
 <tr><td>Wiederholung</td><td>einmalig, täglich, werktags (Mo–Fr) oder wöchentlich am selben Wochentag</td></tr>
 </tbody></table></div>
@@ -271,7 +272,16 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
   <li>Aufträge dürfen sich überschneiden. Der Recorder nimmt dann mehrere Streams gleichzeitig auf.</li>
   <li>Wiederkehrende Aufträge springen nach jeder Aufnahme auf den nächsten Termin. Einmalige verschwinden nach der Aufnahme und stehen dann unter <span class="ui">Erledigt</span>.</li>
 </ul>
-</section>
+<h3>Daueraufnahme mit „Datei teilen“</h3>
+<p>Für lange Strecken, z. B. ein Sender-Marathon über Weihnachten, reicht <b>ein</b> Auftrag: Start 23.12. 12:00, Ende 01.01. 12:00, <span class="ui">Datei teilen</span>: „jede Stunde“, Vor- und Nachlauf 0. Das ergibt 216 Dateien à eine Stunde.</p>
+<ul>
+  <li><b>Nahtlos:</b> Der Recorder bleibt die ganze Zeit mit dem Stream verbunden und wechselt zur vollen Stunde an einem Audio-Frame in die nächste Datei. Nichts fehlt, nichts ist doppelt.</li>
+  <li><b>Grenzen ab Start:</b> geteilt wird bei Start + 1 × Teillänge, Start + 2 × Teillänge usw. Ein Vorlauf gehört zur ersten Datei, ein Nachlauf zur letzten.</li>
+  <li><b>Jede Datei ist sofort fertig:</b> Nach jedem Wechsel bekommt die abgeschlossene Datei ihre Tags, eine eigene Titelliste mit Kapiteln (der gerade laufende Song steht bei 00:00:00) und erscheint unter <span class="ui">Erledigt</span>. Home Assistant bekommt je Datei ein Ereignis.</li>
+  <li><b>Titel:</b> Datum und Uhrzeit werden angehängt, z. B. „Silvester-Marathon – 23.12.2026 14:00“. Dateiname und Ordner richten sich wie immer nach den Mustern unter Einstellungen. Datum und Uhrzeit darin sind die der jeweiligen Datei.</li>
+  <li><b>Neustart:</b> Startet Home Assistant oder die App neu, wird die angefangene Datei als abgebrochen abgeschlossen. Danach nimmt der Recorder sofort wieder auf, die Datei bis zur nächsten Grenze ist dann kürzer.</li>
+  <li><b>Speicherplatz:</b> eine Stunde bei 192 kbit/s sind rund 86 MB, 216 Stunden also rund 19 GB.</li>
+</ul>
 
 <!-- ================================================================== -->
 <section id="sofort">
@@ -292,10 +302,30 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
 <tbody>
 <tr><td>Geplant · in 2 h</td><td>wartet auf die Startzeit</td></tr>
 <tr><td>Nimmt auf · 23:04 / 1:00:00</td><td>läuft. Darunter Fortschrittsbalken, Dateigröße, Datenrate und, falls gesendet, der aktuelle Musiktitel (♪)</td></tr>
+<tr><td>Datei 3 von 216 · 14:00–15:00</td><td>bei „Datei teilen“: die gerade geschriebene Datei, ihr Zeitraum und ihre Größe</td></tr>
 <tr><td>„2× neu verbunden“</td><td>der Stream war kurz weg, die Aufnahme läuft in derselben Datei weiter</td></tr>
 <tr><td>Stift / ×</td><td>Auftrag bearbeiten (nur solange er nicht läuft) / löschen</td></tr>
 <tr><td>Quadrat</td><td>laufende Aufnahme abbrechen. Die Datei bis hierhin bleibt, der Eintrag erscheint als <span class="pill aborted">Abgebrochen</span></td></tr>
 </tbody></table></div>
+<figure><img src="manual/de/auftraege.png" width="1240" height="307" alt="Liste der Aufträge mit einer laufenden geteilten Aufnahme und den Knöpfen Exportieren und Importieren" loading="lazy">
+<figcaption>Oben läuft eine geteilte Aufnahme („Datei 1 von 4“), rechts oben Exportieren und Importieren</figcaption></figure>
+<h3>Aufträge exportieren und importieren</h3>
+<p>Mit <span class="ui">Exportieren …</span> rechts über der Liste speicherst Du alle Aufträge als Datei:</p>
+<ul>
+  <li><b>CSV für Excel</b>: eine Zeile je Auftrag, Spalten Titel, Moderation, Sender, URL, Start, Dauer, Vorlauf, Nachlauf, Wiederholung, Teilen. Damit kannst Du in Excel oder Numbers Zeilen kopieren, Zeiten ändern und viele Aufträge auf einmal anlegen.</li>
+  <li><b>JSON</b>: genaue Sicherung, z. B. vor größeren Änderungen.</li>
+</ul>
+<p><span class="ui">Importieren …</span> liest so eine Datei wieder ein und zeigt vorher eine Vorschau mit dem Ergebnis jeder Zeile:</p>
+<figure><img src="manual/de/import.png" width="940" height="582" alt="Dialog Aufträge importieren mit Vorschau: vier Zeilen werden importiert, eine ist schon vorhanden, eine hat einen Fehler" loading="lazy">
+<figcaption>Vorschau vor dem Import: was neu ist, was schon da ist und wo es hakt</figcaption></figure>
+<ul>
+  <li>Die erste Zeile enthält die Spaltennamen wie beim Export, deutsch oder englisch. Die Reihenfolge der Spalten ist egal, nötig sind mindestens Titel und Start.</li>
+  <li>Startzeit z. B. <code>23.12.2026 12:00</code>, <code>23.12.26 12:00</code> oder <code>2026-12-23 12:00</code>. Zahlen dürfen ein Komma haben (30,5). Umlaute aus Excel werden richtig gelesen.</li>
+  <li>Fehlt die URL, sucht der Recorder den Sender über seinen Namen.</li>
+  <li><b>Doppelte</b> Aufträge (gleicher Titel, gleicher Start, gleicher Stream) werden übersprungen. Du kannst also dieselbe Datei gefahrlos zweimal importieren.</li>
+  <li>Mit <span class="ui">Vorhandene Aufträge vorher löschen</span> ersetzt die Datei die ganze Liste. Laufende Aufnahmen bleiben dabei unberührt.</li>
+  <li>Zeilen mit Fehlern (z. B. unlesbare Startzeit oder ein Termin in der Vergangenheit) werden nicht importiert, die Vorschau nennt den Grund.</li>
+</ul>
 </section>
 
 <!-- ================================================================== -->
@@ -529,7 +559,7 @@ data:
 </tbody></table></div>
 </section>
 
-<footer>Stream Recorder 2.0.3 · Bedienungsanleitung · <a href="https://paypal.me/breitide">Spenden über PayPal</a></footer>
+<footer>Stream Recorder 2.1.0 · Bedienungsanleitung · <a href="https://paypal.me/breitide">Spenden über PayPal</a></footer>
 </main>
 </div>
 </body>

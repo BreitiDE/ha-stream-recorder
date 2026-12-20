@@ -84,6 +84,7 @@ def translate_html(html: str, pairs: dict[str, str]) -> str:
 
 
 LOGIN_EN = {
+
     "Stream Recorder – Anmeldung": "Stream Recorder – Sign in",
     "Stream Recorder": "Stream Recorder",
     "Bitte anmelden": "Please sign in",
@@ -98,6 +99,20 @@ LOGIN_EN = {
 # English texts (key = German source text)
 # --------------------------------------------------------------------------
 EN: dict[str, str] = {
+    # 2.1.0
+    "Datei ist leer oder nicht lesbar": "File is empty or not readable",
+    "Datei ist zu groß (max. 2 MB)": "File is too large (max. 2 MB)",
+    "Datei nicht lesbar": "File not readable",
+    "Datei teilen: 5 Minuten bis 24 Stunden": "Split file: 5 minutes to 24 hours",
+    "Datei teilen: ungültiger Wert": "Split file: invalid value",
+    "Dauer muss zwischen 1 Minute und 24 Stunden liegen (länger nur mit „Datei teilen“)": "Duration must be between 1 minute and 24 hours (longer only with “Split file”)",
+    "Dauer muss zwischen 1 Minute und {n} Tagen liegen": "Duration must be between 1 minute and {n} days",
+    "Erste Zeile muss die Spaltennamen enthalten (mindestens Titel und Start)": "The first row must hold the column names (at least title and start)",
+    "JSON enthält keine Liste von Aufträgen": "JSON contains no list of jobs",
+    "JSON ungültig: {err}": "Invalid JSON: {err}",
+    "Nichts zu importieren": "Nothing to import",
+    "Startzeit nicht lesbar: {v}": "Start time not readable: {v}",
+    "Zahl nicht lesbar (Dauer, Vor-/Nachlauf, Teilen)": "Number not readable (duration, pre-/post-roll, split)",
     'Album': 'Album',
     'Anfrage abgelehnt': 'Request rejected',
     'Antwort ist eine Webseite, kein Audio-Stream': 'The answer is a web page, not an audio stream',

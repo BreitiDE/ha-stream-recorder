@@ -12,6 +12,11 @@ automations.
 **Recording**
 - Jobs with start time, duration, pre-/post-roll and repeat (once, daily, weekdays, weekly),
   or **Record now**. Several streams can be recorded at the same time.
+- **Continuous recording with split files**: one job for up to 31 days that starts a new
+  file every 15 min to every day – seamlessly at an audio frame, each file with its own
+  tags, track list and chapters (e.g. 216 hourly files over Christmas with one job).
+- **Export and import the job list** as CSV (edit in Excel) or JSON, with a preview of
+  every row before importing.
 - Stores the stream exactly as it arrives – no re-encoding, no quality loss, no ffmpeg.
 - Resolves playlists (`.m3u`, `.pls`) and redirects, reconnects automatically when the
   stream drops and keeps writing into the same file.
@@ -104,7 +109,9 @@ Stop with `input: {action: stop}` (all) or `{action: stop, title: …}`.
 Home-Assistant-App, die MP3-Webradio-Streams zeitgesteuert aufnimmt: Titelliste und
 Kapitel aus den Stream-Titeln, ID3-Tags, Seite „Aufnahmen“ mit Abspielen, Tags,
 Umbenennen, verlustfreiem Schneiden in Einzeltitel mit Cover-Suche, Papierkorb unter
-`/media/stream-recorder/deleted`, Sensoren und Ereignisse für Automationen. Oberfläche und
+`/media/stream-recorder/deleted`, Daueraufnahmen bis 31 Tage mit nahtlos geteilten Dateien
+(z. B. jede Stunde eine), Export und Import der Aufträge als CSV/JSON, Sensoren und
+Ereignisse für Automationen. Oberfläche und
 Anleitung auf Deutsch und Englisch, Bedienung über die Seitenleiste.
 Installation wie oben beschrieben, die ausführliche Anleitung steht in der App unter
 **Anleitung**.

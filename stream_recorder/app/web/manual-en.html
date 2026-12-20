@@ -253,15 +253,16 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
 <section id="job">
 <h2 class="sec">6. Planning a recording</h2>
 <p>Click <span class="ui">New job</span>.</p>
-<figure class="narrow"><img src="manual/en/auftrag.png" width="760" height="460" alt="New job dialog with fields for title, presenter, station, start, duration, pre-roll, post-roll and repeat" loading="lazy">
-<figcaption>The “New job” dialog. The date appears in the format of your browser language.</figcaption></figure>
+<figure class="narrow"><img src="manual/en/auftrag.png" width="760" height="626" alt="Job dialog with fields for title, presenter, station, start, duration, end, split file, pre-roll, post-roll and repeat" loading="lazy">
+<figcaption>A continuous recording over 9 days, one file per hour. The date appears in the format of your browser language.</figcaption></figure>
 <div class="table-wrap"><table>
 <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td>Title / show</td><td>required. Used in the file name and the ID3 title</td></tr>
 <tr><td>Presenter</td><td>optional. Written to the file as artist</td></tr>
 <tr><td>Station</td><td>one of the saved stations. <span class="ui">Other URL …</span> lets you enter an address for this job only</td></tr>
-<tr><td>Start, duration</td><td>start of the show and length in minutes (1 to 1440)</td></tr>
+<tr><td>Start, duration, end</td><td>start of the show and length in minutes (1 to 1440, with “Split file” up to 31 days). You can also enter the end instead of the duration, the other field follows</td></tr>
+<tr><td>Split file</td><td>“don't split” = one file. Otherwise the recorder starts a new file every 15 min up to every day (see below)</td></tr>
 <tr><td>Pre-roll, post-roll</td><td>how many minutes before the start the recording begins and after the end it stops (0–60 and 0–120)</td></tr>
 <tr><td>Repeat</td><td>once, daily, weekdays (Mon–Fri) or weekly on the same weekday</td></tr>
 </tbody></table></div>
@@ -271,7 +272,16 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
   <li>Jobs may overlap. The recorder then records several streams at the same time.</li>
   <li>Repeating jobs jump to the next date after each recording. One-time jobs disappear after recording and are then listed under <span class="ui">Done</span>.</li>
 </ul>
-</section>
+<h3>Continuous recording with “Split file”</h3>
+<p>For long stretches, e.g. a station marathon over Christmas, <b>one</b> job is enough: start 23 Dec 12:00, end 1 Jan 12:00, <span class="ui">Split file</span>: “every hour”, pre- and post-roll 0. That gives 216 files of one hour each.</p>
+<ul>
+  <li><b>Seamless:</b> the recorder stays connected to the stream the whole time and switches to the next file at the full hour at an audio frame. Nothing is missing, nothing is duplicated.</li>
+  <li><b>Boundaries from the start:</b> files are split at start + 1 × length, start + 2 × length and so on. Pre-roll belongs to the first file, post-roll to the last.</li>
+  <li><b>Every file is finished right away:</b> after each switch the finished file gets its tags, its own track list with chapters (the song playing at that moment is listed at 00:00:00) and appears under <span class="ui">Done</span>. Home Assistant gets an event per file.</li>
+  <li><b>Title:</b> date and time are added, e.g. “Silvester-Marathon – 2026-12-23 14:00”. File name and folder follow the patterns in the settings as always, with the date and time of each file.</li>
+  <li><b>Restart:</b> if Home Assistant or the app restarts, the file in progress is finished as stopped. The recorder then continues right away; the file up to the next boundary is shorter.</li>
+  <li><b>Storage:</b> one hour at 192 kbit/s is about 86 MB, so 216 hours are about 19 GB.</li>
+</ul>
 
 <!-- ================================================================== -->
 <section id="now">
@@ -292,10 +302,30 @@ footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--grid)
 <tbody>
 <tr><td>Planned · in 2 h</td><td>waiting for the start time</td></tr>
 <tr><td>Recording · 23:04 / 1:00:00</td><td>running. Below: progress bar, file size, data rate and, if sent, the current song (♪)</td></tr>
+<tr><td>File 3 of 216 · 14:00–15:00</td><td>with “Split file”: the file being written, its time span and size</td></tr>
 <tr><td>“reconnected 2×”</td><td>the stream was briefly gone, recording continues in the same file</td></tr>
 <tr><td>Pencil / ×</td><td>edit job (only while it is not running) / delete</td></tr>
 <tr><td>Square</td><td>stop the running recording. The file so far is kept, the entry is shown as <span class="pill aborted">Stopped</span></td></tr>
 </tbody></table></div>
+<figure><img src="manual/en/auftraege.png" width="1240" height="307" alt="Job list with a running split recording and the buttons Export and Import" loading="lazy">
+<figcaption>At the top a split recording is running (“File 1 of 4”), Export and Import at the top right</figcaption></figure>
+<h3>Exporting and importing jobs</h3>
+<p><span class="ui">Export …</span> above the list saves all jobs as a file:</p>
+<ul>
+  <li><b>CSV for Excel</b>: one row per job, columns title, presenter, station, URL, start, duration, pre-roll, post-roll, repeat, split. Use Excel or Numbers to copy rows, change times and create many jobs at once.</li>
+  <li><b>JSON</b>: exact backup, e.g. before bigger changes.</li>
+</ul>
+<p><span class="ui">Import …</span> reads such a file back and first shows a preview with the result of each row:</p>
+<figure><img src="manual/en/import.png" width="940" height="582" alt="Import jobs dialog with preview: four rows will be imported, one is already there, one has an error" loading="lazy">
+<figcaption>Preview before importing: what is new, what is already there and where something is wrong</figcaption></figure>
+<ul>
+  <li>The first row holds the column names as in the export, German or English. The order of the columns does not matter; title and start are required.</li>
+  <li>Start time e.g. <code>2026-12-23 12:00</code>, <code>23.12.2026 12:00</code> or <code>23.12.26 12:00</code>. Numbers may use a decimal comma (30,5).</li>
+  <li>Without a URL the recorder finds the station by its name.</li>
+  <li><b>Duplicate</b> jobs (same title, start and stream) are skipped, so importing the same file twice is safe.</li>
+  <li><span class="ui">Delete existing jobs first</span> replaces the whole list with the file. Running recordings are not touched.</li>
+  <li>Rows with errors (e.g. an unreadable start time or a date in the past) are not imported; the preview says why.</li>
+</ul>
 </section>
 
 <!-- ================================================================== -->
@@ -529,7 +559,7 @@ data:
 </tbody></table></div>
 </section>
 
-<footer>Stream Recorder 2.0.3 · User manual · <a href="https://paypal.me/breitide">Donate via PayPal</a></footer>
+<footer>Stream Recorder 2.1.0 · User manual · <a href="https://paypal.me/breitide">Donate via PayPal</a></footer>
 </main>
 </div>
 </body>

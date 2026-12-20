@@ -49,7 +49,7 @@ import i18n  # noqa: E402
 import library as lib  # noqa: E402
 from i18n import _  # noqa: E402
 
-__version__ = "2.0.3"
+__version__ = "2.1.0"
 BASE = Path(__file__).resolve().parent
 WEB = BASE / "web"
 log = logging.getLogger("stream-recorder")
@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS trash (
     id INTEGER PRIMARY KEY, orig TEXT NOT NULL, path TEXT NOT NULL UNIQUE, deleted REAL, size INTEGER,
     title TEXT, artist TEXT, kind TEXT, duration REAL);
 """
+MAX_SPLIT_DAYS = 31                     # Höchstdauer einer geteilten Daueraufnahme
 REPEATS = {"once": "einmalig", "daily": "täglich", "weekdays": "werktags", "weekly": "wöchentlich"}
 
 
@@ -223,6 +224,9 @@ class DB:
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
         self.con.executescript(SCHEMA)
+        cols = {r[1] for r in self.con.execute("PRAGMA table_info(jobs)")}
+        if "split_min" not in cols:                       # ab 2.1.0: Datei teilen alle … min
+            self.con.execute("ALTER TABLE jobs ADD COLUMN split_min REAL DEFAULT 0")
 
     def q(self, sql: str, args: tuple = ()) -> list[dict]:
         return [dict(r) for r in self.con.execute(sql, args).fetchall()]
@@ -713,28 +717,162 @@ def audio_length(path: Path, rec: "Recorder") -> float:
 # --------------------------------------------------------------------------
 # Aufnahme
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Teilen an Frame-Grenzen
+# --------------------------------------------------------------------------
+def frame_split_at(data: bytes, ct: str | None) -> int | None:
+    """Erste Stelle in data, an der ein vollständiger Audio-Frame beginnt (MP3 oder AAC/ADTS).
+    Geprüft wird auch der Kopf des folgenden Frames, damit Zufallstreffer im Datenstrom nicht zählen.
+    None = in diesem Stück kein sicherer Frame-Anfang."""
+    n = len(data)
+    aac = bool(ct and "aac" in ct)
+    for i in range(0, n - 4):
+        if data[i] != 0xFF:
+            continue
+        if aac:
+            if (data[i + 1] & 0xF6) != 0xF0 or i + 6 >= n:
+                continue
+            size = ((data[i + 3] & 3) << 11) | (data[i + 4] << 3) | (data[i + 5] >> 5)
+            if size < 7:
+                continue
+            j = i + size
+            if j + 1 < n and data[j] == 0xFF and (data[j + 1] & 0xF6) == 0xF0:
+                return i
+        else:
+            h = cutter._header(data, i)
+            if not h:
+                continue
+            j = i + h[0]
+            if j + 4 <= n and cutter._header(data, j):
+                return i
+    return None
+
+
+def fmt_part(ts: float) -> str:
+    """Zeit, die bei geteilten Aufnahmen an den Titel gehängt wird."""
+    dt = datetime.fromtimestamp(ts)
+    return dt.strftime("%Y-%m-%d %H:%M") if i18n.LANG == "en" else dt.strftime("%d.%m.%Y %H:%M")
+
+
+class Part:
+    """Eine Datei einer Aufnahme. Ohne Teilen gibt es genau einen Teil."""
+
+    def __init__(self, no: int, start: float, end: float, title: str, nominal: float):
+        self.no, self.start, self.end, self.title = no, start, end, title
+        self.nominal = nominal                 # Beginn laut Plan (für Dateiname, Datum, Titel)
+        self.started = time.time()
+        self.path: Path | None = None
+        self.part: Path | None = None
+        self.fh = None
+        self.bytes = 0
+        self.connected_s = 0.0
+        self.sessions = 0
+        self.tracks: list[tuple[float, str]] = []
+        self.hist_id: int | None = None
+
+
 class Recorder:
     def __init__(self, job: dict, w_start: float, w_end: float):
         self.job = job
         self.w_start, self.w_end = w_start, w_end
+        self.split = float(job.get("split_min") or 0) * 60
         self.started = time.time()
         self.bytes = 0
         self.connected_s = 0.0
         self.sessions = 0
         self.failures = 0
-        self.tracks: list[tuple[float, str]] = []
         self.info: dict = {}
         self.bitrate: int | None = None
+        self.ext: str | None = None
         self.last_error: str | None = None
         self.stopped_by: str | None = None
-        self.path: Path | None = None
-        self.part: Path | None = None
-        self.fh = None
-        self.hist_id: int | None = None
+        self.cur: Part | None = None
+        self.parts_done = 0
+        self.now_title: str | None = None
+        self.pending: set[asyncio.Task] = set()
         self.task: asyncio.Task | None = None
         self.session_task: asyncio.Task | None = None
         self._rate = (time.time(), 0)
         self.kbps = 0.0
+
+    # Kompatibilität (Snapshot, HA-Sensoren)
+    @property
+    def path(self) -> Path | None:
+        return self.cur.path if self.cur else None
+
+    @property
+    def tracks(self) -> list[tuple[float, str]]:
+        return self.cur.tracks if self.cur else []
+
+    @property
+    def fh(self):
+        return self.cur.fh if self.cur else None
+
+    # --- Teile -----------------------------------------------------------
+    def parts_total(self) -> int:
+        if not self.split:
+            return 1
+        return self._slot(self.w_end - 0.001)[2]
+
+    def _slot(self, t: float) -> tuple[float, float, int]:
+        """Grenzen des Teils, in dem t liegt: (Beginn laut Plan, Ende, Nummer ab 1).
+        Grenzen liegen bei Start der Sendung + k × Teillänge; der Vorlauf gehört zum ersten,
+        der Nachlauf zum letzten Teil."""
+        if not self.split:
+            return self.w_start, self.w_end, 1
+        start = self.job["start"]
+        # ein Rest unter einer halben Teillänge (z. B. Nachlauf) gehört noch zum letzten Teil
+        last = max(0, int(-(-(self.w_end - start - 0.5 * self.split) // self.split)) - 1)
+        last = max(0, last)
+        k = min(int((t - start) // self.split) if t >= start else 0, last)
+        begin = self.w_start if k == 0 else start + k * self.split
+        end = self.w_end if k == last else start + (k + 1) * self.split
+        return begin, end, k + 1
+
+    def _new_part(self, t: float) -> Part:
+        begin, end, no = self._slot(t)
+        nominal = begin if no > 1 else self.job["start"]
+        title = self.job["title"]
+        if self.split and self.parts_total() > 1:          # Datum und Uhrzeit unterscheiden die Teile
+            title = f"{title} – {fmt_part(nominal)}"
+        p = Part(no, max(begin, self.w_start), end, title, nominal)
+        job = self.job
+        p.hist_id = db.x(
+            "INSERT INTO history(job_id,title,host,sender,url,window_start,window_end,started,status,job_start)"
+            " VALUES(?,?,?,?,?,?,?,?,'running',?)",
+            (job["id"], p.title, job.get("host"), job.get("sender"), job["url"],
+             p.start, p.end, p.started, p.nominal))
+        if self.now_title:                     # laufender Titel geht im neuen Teil weiter
+            p.tracks.append((0.0, self.now_title))
+        return p
+
+    def _open_file(self, p: Part) -> None:
+        jobv = dict(self.job, start=p.nominal)
+        p.path = target_path(jobv, self.ext or "mp3")
+        p.path.parent.mkdir(parents=True, exist_ok=True)
+        p.part = p.path.with_name(p.path.name + ".part")
+        p.fh = open(p.part, "ab")
+        log.info("Recording #%s: file %s", self.job["id"], p.path)
+
+    def _rotate(self) -> None:
+        """Aktuellen Teil abschließen (im Hintergrund) und den nächsten beginnen."""
+        old = self.cur
+        nxt = self._new_part(old.end)
+        if old.fh:
+            old.fh.close()
+            old.fh = None
+        self.cur = nxt
+        if self.ext and self.session_task and not self.session_task.done():
+            self._open_file(nxt)
+            nxt.sessions = 1
+        task = asyncio.create_task(self._finish_part(old, final=False))
+        self.pending.add(task)
+        task.add_done_callback(self.pending.discard)
+        ha_kick()
+
+    def _rotate_due_by_time(self) -> None:
+        while self.cur and self.cur.end < self.w_end and time.time() >= self.cur.end:
+            self._rotate()
 
     # --- Steuerung ---------------------------------------------------------
     def stop(self, reason: str) -> None:
@@ -747,27 +885,29 @@ class Recorder:
     def snapshot(self) -> dict:
         total = max(1.0, self.w_end - self.w_start)
         elapsed = time.time() - self.w_start
-        return {"bytes": self.bytes, "elapsed_s": round(min(elapsed, total)), "total_s": round(total),
-                "progress": max(0.0, min(1.0, elapsed / total)), "kbps": round(self.kbps),
-                "title": self.tracks[-1][1] if self.tracks else None,
-                "connected": bool(self.session_task and not self.session_task.done() and self.fh),
-                "reconnects": max(0, self.sessions - 1), "error": self.last_error,
-                "file": str(self.path) if self.path else None}
+        out = {"bytes": self.bytes, "elapsed_s": round(min(elapsed, total)), "total_s": round(total),
+               "progress": max(0.0, min(1.0, elapsed / total)), "kbps": round(self.kbps),
+               "title": self.now_title,
+               "connected": bool(self.session_task and not self.session_task.done() and self.fh),
+               "reconnects": max(0, self.sessions - 1), "error": self.last_error,
+               "file": str(self.path) if self.path else None}
+        if self.split and self.cur:
+            out["part"] = {"no": self.cur.no, "total": self.parts_total(), "start": self.cur.start,
+                           "end": self.cur.end, "bytes": self.cur.bytes, "done": self.parts_done}
+        return out
 
     # --- Ablauf ------------------------------------------------------------
     async def run(self) -> None:
         job = self.job
-        log.info("Recording starts: #%s '%s' until %s (%s)", job["id"], job["title"],
-                 datetime.fromtimestamp(self.w_end).strftime("%H:%M:%S"), job["url"])
-        self.hist_id = db.x(
-            "INSERT INTO history(job_id,title,host,sender,url,window_start,window_end,started,status,job_start)"
-            " VALUES(?,?,?,?,?,?,?,?,'running',?)",
-            (job["id"], job["title"], job.get("host"), job.get("sender"), job["url"],
-             self.w_start, self.w_end, self.started, job["start"]))
+        log.info("Recording starts: #%s '%s' until %s%s (%s)", job["id"], job["title"],
+                 datetime.fromtimestamp(self.w_end).strftime("%Y-%m-%d %H:%M:%S"),
+                 f", new file every {self.split / 60:g} min" if self.split else "", job["url"])
+        self.cur = self._new_part(time.time())
         db.x("UPDATE jobs SET last_window=? WHERE id=?", (self.w_start, job["id"]))
         ha_kick()
         try:
             while not self.stopped_by and time.time() < self.w_end:
+                self._rotate_due_by_time()
                 self.session_task = asyncio.create_task(self._session())
                 try:
                     await self.session_task
@@ -786,24 +926,29 @@ class Recorder:
                             self.last_error, CFG["reconnect_delay"])
                 await asyncio.sleep(min(CFG["reconnect_delay"], max(0.0, self.w_end - time.time())))
         finally:
-            await self._finish()
+            if self.cur and self.cur.fh:
+                self.cur.fh.close()
+                self.cur.fh = None
+            if self.pending:
+                await asyncio.gather(*self.pending, return_exceptions=True)
+            await self._finish_part(self.cur, final=True)
+            self._finish_job()
 
     async def _session(self) -> None:
         async with open_stream(self.job["url"]) as resp:
             ct = content_type(resp)
             h = resp.headers
-            if self.fh is None:
-                ext = EXTENSIONS.get(ct, "mp3")
-                self.path = target_path(self.job, ext)
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.part = self.path.with_name(self.path.name + ".part")
-                self.fh = open(self.part, "ab")
+            if self.ext is None:
+                self.ext = EXTENSIONS.get(ct, "mp3")
                 self.info = {"content_type": ct, "name": h.get("icy-name"), "genre": h.get("icy-genre"),
                              "final_url": str(resp.url)}
                 self.bitrate = _int(h.get("icy-br", "").split(",")[0])
-                log.info("Recording #%s: %s, %s kbit/s, file %s", self.job["id"], ct or "?",
-                         self.bitrate or "?", self.path)
+                log.info("Recording #%s: %s, %s kbit/s", self.job["id"], ct or "?", self.bitrate or "?")
+            self._rotate_due_by_time()
+            if self.cur.fh is None:
+                self._open_file(self.cur)
             self.sessions += 1
+            self.cur.sessions += 1
             if self.sessions > 1:
                 log.info("Recording #%s: reconnected (connection %d)", self.job["id"], self.sessions)
             self.last_error = None
@@ -811,13 +956,21 @@ class Recorder:
             last = time.time()
             async for chunk in resp.aiter_raw():
                 audio, titles = reader.feed(chunk)
+                now = time.time()
                 if audio:
-                    self.fh.write(audio)
-                    self.bytes += len(audio)
+                    if self.split and self.cur.end < self.w_end and now >= self.cur.end:
+                        # Grenze erreicht: am ersten Frame-Anfang in die neue Datei wechseln
+                        i = frame_split_at(audio, self.info.get("content_type"))
+                        if i is not None or now >= self.cur.end + 5:
+                            i = i or 0
+                            self._write(audio[:i])
+                            self._rotate()
+                            audio = audio[i:]
+                    self._write(audio)
                 for t in titles:
                     self._track(t)
-                now = time.time()
                 self.connected_s += now - last
+                self.cur.connected_s += now - last
                 last = now
                 t0, b0 = self._rate
                 if now - t0 >= 2:
@@ -827,49 +980,61 @@ class Recorder:
                     return
             raise StreamError(_("Stream vom Server beendet"))
 
+    def _write(self, audio: bytes) -> None:
+        if audio and self.cur.fh:
+            self.cur.fh.write(audio)
+            self.cur.bytes += len(audio)
+            self.bytes += len(audio)
+
     def _track(self, title: str) -> None:
-        if not title or (self.tracks and self.tracks[-1][1] == title):
+        if not title or self.now_title == title:
             return
-        if self.bitrate:
-            offset = self.bytes * 8 / (self.bitrate * 1000)
+        self.now_title = title
+        p = self.cur
+        offset = p.bytes * 8 / (self.bitrate * 1000) if self.bitrate else p.connected_s
+        if len(p.tracks) == 1 and p.tracks[0][0] == 0.0 and offset < 2:
+            p.tracks[0] = (0.0, title)        # Titelwechsel direkt an der Grenze
         else:
-            offset = self.connected_s
-        self.tracks.append((round(offset, 1), title))
+            p.tracks.append((round(offset, 1), title))
         log.debug("Recording #%s: title %s", self.job["id"], title)
 
-    async def _finish(self) -> None:
+    async def _finish_part(self, p: Part, final: bool) -> None:
         ended = time.time()
-        if self.fh:
-            self.fh.close()
-        planned = self.w_end - self.w_start
+        if p.fh:
+            p.fh.close()
+            p.fh = None
+        planned = p.end - p.start
         length, tags_done, status, msg = 0.0, [], "error", None
+        view = _PartView(self, p)
         try:
-            if self.part and self.part.exists() and self.part.stat().st_size > 0:
-                self.part.rename(self.path)
-                length = await asyncio.to_thread(audio_length, self.path, self)
-                if self.path.suffix == ".mp3" and not mutagen_ok():
-                    log.error("ID3 tags for %s not written: Python package 'mutagen' missing", self.path.name)
+            if p.part and p.part.exists() and p.part.stat().st_size > 0:
+                p.part.rename(p.path)
+                length = await asyncio.to_thread(audio_length, p.path, view)
+                if p.path.suffix == ".mp3" and not mutagen_ok():
+                    log.error("ID3 tags for %s not written: Python package 'mutagen' missing", p.path.name)
                     tags_done = [_("nicht geschrieben (mutagen fehlt)")]
-                elif self.path.suffix == ".mp3":
+                elif p.path.suffix == ".mp3":
                     try:
-                        tags_done = await asyncio.to_thread(write_tags, self.path, self, length)
+                        tags_done = await asyncio.to_thread(write_tags, p.path, view, length)
                     except Exception as e:
-                        log.exception("Writing ID3 tags for %s failed", self.path)
+                        log.exception("Writing ID3 tags for %s failed", p.path)
                         tags_done = [_("Fehler: {err}", err=type(e).__name__)]
-            elif self.part and self.part.exists():
-                self.part.unlink()
-                self.path = None
+            elif p.part and p.part.exists():
+                p.part.unlink()
+                p.path = None
+            else:
+                p.path = None
         except OSError as e:
             log.exception("Finishing the file failed")
             self.last_error = _("Datei: {err}", err=e)
 
         rec_info = []
-        if self.sessions > 1:
-            rec_info.append(_("{n} Unterbrechung(en)", n=self.sessions - 1))
-        if self.stopped_by:
+        if p.sessions > 1:
+            rec_info.append(_("{n} Unterbrechung(en)", n=p.sessions - 1))
+        if self.stopped_by and final:
             status = "aborted"
             msg = _("App beendet") if self.stopped_by == SHUTDOWN else self.stopped_by
-        elif self.bytes == 0:
+        elif p.bytes == 0:
             status = "error"
             msg = self.last_error or _("keine Daten empfangen")
         elif length >= planned * CFG["min_success_ratio"]:
@@ -883,18 +1048,33 @@ class Recorder:
             msg = " · ".join(([msg] if msg else []) + rec_info)
         db.x("UPDATE history SET path=?, ended=?, duration_s=?, bytes=?, status=?, message=?, tags=?,"
              " tracks=?, reconnects=?, content_type=?, bitrate=? WHERE id=?",
-             (str(self.path) if self.path else None, ended, length, self.bytes, status, msg,
-              ", ".join(tags_done), len(self.tracks), max(0, self.sessions - 1),
-              self.info.get("content_type"), self.bitrate, self.hist_id))
-        log.info("Recording #%s finished: %s, %.1f min, %.1f MB%s", self.job["id"], status,
-                 length / 60, self.bytes / 1e6, f" ({msg})" if msg else "")
+             (str(p.path) if p.path else None, ended, length, p.bytes, status, msg,
+              ", ".join(tags_done), len(p.tracks), max(0, p.sessions - 1),
+              self.info.get("content_type"), self.bitrate, p.hist_id))
+        self.parts_done += 1
+        log.info("Recording #%s%s finished: %s, %.1f min, %.1f MB%s", self.job["id"],
+                 f" part {p.no}" if self.split else "", status, length / 60, p.bytes / 1e6,
+                 f" ({msg})" if msg else "")
+        if self.stopped_by != SHUTDOWN:
+            ha_event_finished({"title": p.title, "sender": self.job.get("sender"), "status": status,
+                               "message": msg, "file": str(p.path) if p.path else None,
+                               "duration_s": round(length), "started": iso(p.started), "ended": iso(ended)})
+        ha_kick()
+
+    def _finish_job(self) -> None:
         RUNNING.pop(self.job["id"], None)
         if self.stopped_by != SHUTDOWN:
             finalize_job(self.job["id"])
-            ha_event_finished({"title": self.job["title"], "sender": self.job.get("sender"), "status": status,
-                               "message": msg, "file": str(self.path) if self.path else None,
-                               "duration_s": round(length), "started": iso(self.started), "ended": iso(ended)})
         ha_kick()
+
+
+class _PartView:
+    """Liefert write_tags()/audio_length() die Werte eines Teils in der gewohnten Form."""
+
+    def __init__(self, rec: Recorder, p: Part):
+        self.job = dict(rec.job, title=p.title, start=p.nominal)
+        self.info, self.bitrate = rec.info, rec.bitrate
+        self.tracks, self.bytes, self.connected_s = p.tracks, p.bytes, p.connected_s
 
 
 SHUTDOWN = "__shutdown__"
@@ -1013,7 +1193,8 @@ def ha_states() -> dict[str, tuple[str, dict]]:
             "friendly_name": _("Stream Recorder Aufnahme läuft"), "icon": "mdi:record-rec",
             "count": len(recs), "titles": [r.job["title"] for r in recs],
             "senders": [r.job.get("sender") for r in recs],
-            "current_track": recs[0].tracks[-1][1] if recs and recs[0].tracks else None,
+            "current_track": recs[0].now_title if recs else None,
+            "file": str(recs[0].path) if recs and recs[0].path else None,
             "kbps": round(sum(r.kbps for r in recs)),
             "ends": iso(max(r.w_end for r in recs)) if recs else None}),
         "sensor.stream_recorder_next_recording": (iso(window(nxt)[0]) if nxt else "unknown", {
@@ -1234,8 +1415,17 @@ def validate_job(d: dict) -> tuple[dict | None, str | None]:
         post = float(d.get("post_min") if d.get("post_min") not in (None, "") else db.setting("post_roll_min"))
     except (TypeError, ValueError):
         return None, _("Startzeit, Dauer oder Vor-/Nachlauf ungültig")
-    if not 0 < duration <= 24 * 60:
-        return None, _("Dauer muss zwischen 1 Minute und 24 Stunden liegen")
+    try:
+        split = float(d.get("split_min") or 0)
+    except (TypeError, ValueError):
+        return None, _("Datei teilen: ungültiger Wert")
+    if split and not 5 <= split <= 24 * 60:
+        return None, _("Datei teilen: 5 Minuten bis 24 Stunden")
+    if split:
+        if not 0 < duration <= MAX_SPLIT_DAYS * 24 * 60:
+            return None, _("Dauer muss zwischen 1 Minute und {n} Tagen liegen", n=MAX_SPLIT_DAYS)
+    elif not 0 < duration <= 24 * 60:
+        return None, _("Dauer muss zwischen 1 Minute und 24 Stunden liegen (länger nur mit „Datei teilen“)")
     if not (0 <= pre <= 60 and 0 <= post <= 120):
         return None, _("Vorlauf 0–60 min, Nachlauf 0–120 min")
     repeat = d.get("repeat") or "once"
@@ -1245,7 +1435,14 @@ def validate_job(d: dict) -> tuple[dict | None, str | None]:
         return None, _("Der Zeitraum liegt komplett in der Vergangenheit")
     return {"title": title[:200], "host": str(d.get("host") or "").strip()[:200] or None,
             "sender": sender[:100] or None, "url": url, "start": start, "duration_min": duration,
-            "pre_min": pre, "post_min": post, "repeat": repeat}, None
+            "pre_min": pre, "post_min": post, "repeat": repeat, "split_min": split}, None
+
+
+def insert_job(j: dict, source: str = "manual") -> int:
+    return db.x("INSERT INTO jobs(title,host,sender,url,start,duration_min,pre_min,post_min,repeat,split_min,source,created)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (j["title"], j["host"], j["sender"], j["url"], j["start"], j["duration_min"],
+                 j["pre_min"], j["post_min"], j["repeat"], j.get("split_min") or 0, source, time.time()))
 
 
 async def api_jobs_create(request: Request) -> JSONResponse:
@@ -1254,10 +1451,7 @@ async def api_jobs_create(request: Request) -> JSONResponse:
         return err(e)
     if j["repeat"] != "once" and window(j)[1] < time.time():
         j["start"] = next_start(j["start"], j["repeat"], time.time())
-    jid = db.x("INSERT INTO jobs(title,host,sender,url,start,duration_min,pre_min,post_min,repeat,source,created)"
-               " VALUES(?,?,?,?,?,?,?,?,?,'manual',?)",
-               (j["title"], j["host"], j["sender"], j["url"], j["start"], j["duration_min"],
-                j["pre_min"], j["post_min"], j["repeat"], time.time()))
+    jid = insert_job(j)
     log.info("Job #%s created: '%s' %s, %s min", jid, j["title"],
              datetime.fromtimestamp(j["start"]).strftime("%Y-%m-%d %H:%M"), j["duration_min"])
     tick()
@@ -1275,9 +1469,9 @@ async def api_jobs_update(request: Request) -> JSONResponse:
     if e:
         return err(e)
     db.x("UPDATE jobs SET title=?,host=?,sender=?,url=?,start=?,duration_min=?,pre_min=?,post_min=?,"
-         "repeat=?,last_window=NULL WHERE id=?",
+         "repeat=?,split_min=?,last_window=NULL WHERE id=?",
          (j["title"], j["host"], j["sender"], j["url"], j["start"], j["duration_min"],
-          j["pre_min"], j["post_min"], j["repeat"], jid))
+          j["pre_min"], j["post_min"], j["repeat"], j["split_min"], jid))
     log.info("Job #%s changed", jid)
     ha_kick()
     return JSONResponse({"ok": True})
@@ -1318,6 +1512,205 @@ def record_now(d: dict) -> tuple[int | None, str | None]:
                (j["title"], j["host"], j["sender"], j["url"], j["start"], j["duration_min"], time.time()))
     tick()
     return jid, None
+
+
+# --- Export / Import der Aufträge -------------------------------------------
+JOB_COLS = ("title", "host", "sender", "url", "start", "duration_min", "pre_min", "post_min", "repeat", "split_min")
+JOB_HEAD_DE = ("Titel", "Moderation", "Sender", "URL", "Start", "Dauer (min)", "Vorlauf (min)", "Nachlauf (min)",
+               "Wiederholung", "Teilen (min)")
+JOB_HEAD_EN = ("Title", "Presenter", "Station", "URL", "Start", "Duration (min)", "Pre-roll (min)", "Post-roll (min)",
+               "Repeat", "Split (min)")
+REPEAT_WORDS = {"once": "once", "einmalig": "once", "daily": "daily", "täglich": "daily", "taeglich": "daily",
+                "weekdays": "weekdays", "werktags": "weekdays", "werktags (mo–fr)": "weekdays",
+                "weekdays (mon–fri)": "weekdays", "weekly": "weekly", "wöchentlich": "weekly", "woechentlich": "weekly"}
+
+
+def _num(v) -> str:
+    return (f"{v:g}" if isinstance(v, (int, float)) else str(v or "")).replace(".", "," if i18n.LANG == "de" else ".")
+
+
+def jobs_export_rows() -> list[dict]:
+    return [j for j in db.q("SELECT * FROM jobs WHERE source != 'now' ORDER BY start")]
+
+
+async def api_jobs_export(request: Request) -> Response:
+    fmt = request.query_params.get("format", "csv")
+    jobs = jobs_export_rows()
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    if fmt == "json":
+        data = {"app": "stream-recorder", "version": __version__, "exported": iso(time.time()),
+                "jobs": [{"title": j["title"], "host": j["host"], "sender": j["sender"], "url": j["url"],
+                          "start": datetime.fromtimestamp(j["start"]).strftime("%Y-%m-%dT%H:%M"),
+                          "duration_min": j["duration_min"], "pre_min": j["pre_min"], "post_min": j["post_min"],
+                          "repeat": j["repeat"], "split_min": j.get("split_min") or 0} for j in jobs]}
+        return Response(json.dumps(data, ensure_ascii=False, indent=2), media_type="application/json",
+                        headers={"content-disposition": f'attachment; filename="stream-recorder-jobs-{stamp}.json"'})
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+    w.writerow(JOB_HEAD_EN if i18n.LANG == "en" else JOB_HEAD_DE)
+    fmt_dt = "%Y-%m-%d %H:%M" if i18n.LANG == "en" else "%d.%m.%Y %H:%M"
+    for j in jobs:
+        w.writerow([j["title"], j["host"] or "", j["sender"] or "", j["url"],
+                    datetime.fromtimestamp(j["start"]).strftime(fmt_dt), _num(j["duration_min"]),
+                    _num(j["pre_min"]), _num(j["post_min"]), _(REPEATS.get(j["repeat"], j["repeat"])),
+                    _num(j.get("split_min") or 0)])
+    name = "auftraege" if i18n.LANG == "de" else "jobs"
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"content-disposition": f'attachment; filename="stream-recorder-{name}-{stamp}.csv"'})
+
+
+def parse_when(v) -> str:
+    """Startzeit aus Export, Excel oder Hand: 23.12.2026 12:00, 23.12.26 12:00, 2026-12-23 12:00, …"""
+    s = str(v or "").strip()
+    for f in ("%d.%m.%Y %H:%M", "%d.%m.%Y %H:%M:%S", "%d.%m.%y %H:%M", "%d.%m.%Y, %H:%M", "%Y-%m-%d %H:%M",
+              "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%m/%d/%Y %H:%M", "%d/%m/%Y %H:%M"):
+        try:
+            return datetime.strptime(s, f).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            pass
+    raise ValueError(s)
+
+
+def _fnum(v):
+    s = str(v if v is not None else "").strip().replace(" ", "")
+    if not s:
+        return None
+    if "," in s and "." not in s:
+        s = s.replace(",", ".")
+    return float(s)
+
+
+def parse_import(raw: bytes) -> tuple[list[dict], str | None]:
+    """Datei → Liste von Zeilen {line, data|error}. CSV (Excel, ; , Tab) oder JSON."""
+    text = None
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None or not text.strip():
+        return [], _("Datei ist leer oder nicht lesbar")
+    rows = []
+    if text.lstrip()[:1] in "[{":
+        try:
+            d = json.loads(text)
+        except ValueError as e:
+            return [], _("JSON ungültig: {err}", err=e)
+        items = d.get("jobs", []) if isinstance(d, dict) else d
+        if not isinstance(items, list):
+            return [], _("JSON enthält keine Liste von Aufträgen")
+        for n, it in enumerate(items, 1):
+            rows.append({"line": n, "raw": it if isinstance(it, dict) else {}})
+    else:
+        import csv
+        import io
+        first = text.splitlines()[0] if text.splitlines() else ""
+        delim = max((";", ",", "\t"), key=first.count)
+        reader = csv.reader(io.StringIO(text), delimiter=delim)
+        heads = None
+        names = {}
+        for i, h in enumerate(JOB_COLS):
+            for alias in (h, JOB_HEAD_DE[i], JOB_HEAD_EN[i]):
+                names[alias.lower()] = h
+        names.update({"dauer": "duration_min", "duration": "duration_min", "vorlauf": "pre_min", "nachlauf": "post_min",
+                      "teilen": "split_min", "datei teilen": "split_min", "split": "split_min", "titel / sendung": "title",
+                      "stream-url": "url", "stream url": "url"})
+        for n, rec in enumerate(reader, 1):
+            if not any(c.strip() for c in rec):
+                continue
+            if heads is None:
+                heads = [names.get(c.strip().lower()) for c in rec]
+                if "title" not in heads or "start" not in heads:
+                    return [], _("Erste Zeile muss die Spaltennamen enthalten (mindestens Titel und Start)")
+                continue
+            rows.append({"line": n, "raw": {h: rec[i] for i, h in enumerate(heads) if h and i < len(rec)}})
+    return rows, None
+
+
+def import_check(rows: list[dict], replace: bool) -> list[dict]:
+    senders = {s["name"].strip().lower(): s for s in db.q("SELECT * FROM senders")}
+    existing = set() if replace else {(j["title"], round(j["start"]), j["url"]) for j in jobs_export_rows()}
+    seen = set()
+    out = []
+    for r in rows:
+        raw = dict(r["raw"])
+        res = {"line": r["line"], "title": str(raw.get("title") or "").strip(), "status": "ok", "error": None}
+        try:
+            raw["start"] = parse_when(raw.get("start"))
+        except ValueError:
+            res.update(status="error", error=_("Startzeit nicht lesbar: {v}", v=raw.get("start") or "–"))
+            out.append(res)
+            continue
+        try:
+            for k in ("duration_min", "pre_min", "post_min", "split_min"):
+                if k in raw:
+                    raw[k] = _fnum(raw[k])
+        except ValueError:
+            res.update(status="error", error=_("Zahl nicht lesbar (Dauer, Vor-/Nachlauf, Teilen)"))
+            out.append(res)
+            continue
+        rep = str(raw.get("repeat") or "once").strip().lower()
+        raw["repeat"] = REPEAT_WORDS.get(rep, rep)
+        s = senders.get(str(raw.get("sender") or "").strip().lower())
+        if not str(raw.get("url") or "").strip() and s:
+            raw["url"] = s["url"]
+        if raw.get("pre_min") is None:
+            raw["pre_min"] = 0
+        if raw.get("post_min") is None:
+            raw["post_min"] = 0
+        j, e = validate_job(raw)
+        if e:
+            res.update(status="error", error=e)
+        else:
+            if j["repeat"] != "once" and window(j)[1] < time.time():
+                j["start"] = next_start(j["start"], j["repeat"], time.time())
+            key = (j["title"], round(j["start"]), j["url"])
+            if key in existing or key in seen:
+                res.update(status="duplicate")
+            seen.add(key)
+            res["job"] = j
+            res.update(start=j["start"], duration_min=j["duration_min"], split_min=j["split_min"],
+                       repeat=j["repeat"], sender=j["sender"] or j["url"])
+        out.append(res)
+    return out
+
+
+async def api_jobs_import(request: Request) -> JSONResponse:
+    d = await body_json(request)
+    try:
+        raw = base64.b64decode(d.get("data") or "")
+    except ValueError:
+        return err(_("Datei nicht lesbar"))
+    if len(raw) > 2_000_000:
+        return err(_("Datei ist zu groß (max. 2 MB)"))
+    rows, e = parse_import(raw)
+    if e:
+        return err(e)
+    replace = bool(d.get("replace"))
+    checked = await asyncio.to_thread(import_check, rows, replace)
+    good = [r for r in checked if r["status"] == "ok"]
+    summary = {"total": len(checked), "ok": len(good), "duplicate": sum(r["status"] == "duplicate" for r in checked),
+               "error": sum(r["status"] == "error" for r in checked), "replace": replace,
+               "existing": len(jobs_export_rows())}
+    if not d.get("apply"):
+        return JSONResponse({"rows": [{k: v for k, v in r.items() if k != "job"} for r in checked], **summary})
+    if not good and not replace:
+        return err(_("Nichts zu importieren"))
+    removed = 0
+    if replace:
+        for j in jobs_export_rows():
+            if j["id"] not in RUNNING:
+                db.x("DELETE FROM jobs WHERE id=?", (j["id"],))
+                removed += 1
+    for r in good:
+        insert_job(r["job"], source="import")
+    log.info("Jobs imported: %d added, %d removed, %d skipped", len(good), removed, len(checked) - len(good))
+    tick()
+    ha_kick()
+    return JSONResponse({"added": len(good), "removed": removed, "skipped": len(checked) - len(good)})
 
 
 async def api_record_now(request: Request) -> JSONResponse:
@@ -2277,6 +2670,8 @@ routes = [
     Route("/api/jobs/{id:int}", api_jobs_update, methods=["PUT"]),
     Route("/api/jobs/{id:int}", api_jobs_delete, methods=["DELETE"]),
     Route("/api/jobs/{id:int}/stop", api_jobs_stop, methods=["POST"]),
+    Route("/api/jobs/export", api_jobs_export),
+    Route("/api/jobs/import", api_jobs_import, methods=["POST"]),
     Route("/api/record-now", api_record_now, methods=["POST"]),
     Route("/api/senders", api_senders, methods=["GET", "POST"]),
     Route("/api/senders/{id:int}", api_senders_delete, methods=["DELETE"]),
